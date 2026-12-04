@@ -1,12 +1,11 @@
-lightgbm
-onnxmltools
-onnxruntime
-numpy
+numpy<2
 pandas
-sklearn
+scikit-learn
+lightgbm
 matplotlib
-# onnx
-# onnxruntime-tools
-torch
-onnx==1.15.0
-onnxruntime==1.16.3
+seaborn
+torch>=2.2,<2.5
+onnx<1.19
+onnxruntime<1.20
+ml_dtypes<0.5
+jupyter
