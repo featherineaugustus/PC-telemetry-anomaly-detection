@@ -22,141 +22,84 @@ We used this dataset as such machines are like any PC components. It contains fe
 - Energy consumption: 
     - Maps directly to PC power draw, reflecting CPU/GPU workloads or inefficiencies in IoT energy‐monitoring systems where spikes can signal abnormal component behaviour.
 
-# 2. Exploratory Data Analysis
+The data is not PC telemetry. The mapping above is an analogy: a model for real PCs would need to be trained and tested on PC data.
+
+## Run it
+
+Python 3.11 or 3.12.
+
 ```bash
-1_main_EDA.ipynb
+pip install -r requirements.txt
+jupyter notebook
 ```
-- Load data
-    - We realized the number of anomaly labels is significant (~10%) of all data; a ratio of 1:9.
-    - To make the data more realistic to a real anomaly detection project, we removed 95% of the anomaly data, keeping only 5%, making the ratio closer to a 1:200.
-    - For this project, we only look at 5 features, namely the temperature, vibration, humidity, pressure, and energy consumption. Meanwhile, the label is the "anomaly_flag"
-- Plot histogram and boxplot to illustrate feature distribution
-- Plot time-series to sensor data
-- Plot feature correlation matrix and pair plot
 
-- From the data, it appears that when the machine has anomaly high temperature and vibration, it is an outlier and anomaly, and should be flagged
+Run the notebooks in order, from the repository root. Each one overwrites the files in `models/` and `results/`. HTML copies are in `HTML Notebook/`.
 
-# 3. Modelling with Light GBM
-```bash
-2_main_modelling_lgbm.ipynb
-```
-We choose the Light Gradient Boosting Model (LGBM) as it is small and light weight, while being accurate enough as compared to the more popular XGBoost.
+# 2. Exploratory Data Analysis (`1_main_EDA.ipynb`)
+- 50 machines, using five features: temperature, vibration, humidity, pressure and energy consumption. The label is `anomaly_flag`.
+- The original data is about 9% anomalies (8,916 of 100,000). To resemble a real problem, only 5% of the anomalies are kept (446), about 1:200. This is done before the train/test split, so the test set is altered too.
+- Anomalies are associated with very high or low temperature and vibration; the other features show little difference.
+- A final **baseline** cell flags readings outside the normal temperature and vibration range (see the discussion).
 
-Part 1: Modelling
-- Load data
-- Split data by machines: training (machine 1-40) and testing (machine 41-50)
-- Scale data using standard scaler (normalization)
-- Train LightGBM classifier via grid search
-- Determine feature importance (pressure, vibration, humidity, temperature)
-- Evaluation metrics (confusion matrix, precision, recall, f1 score, AUC)
-- Reduce number of features from 5 to 2
-- Save models
-- Compute time for inference
+`dataset/anomliot_dataset_final.csv` is not used.
 
-Part 2: modelling Optimization
-- Same as Part 1, but with some changes
-    - Removed "energy_consumption" as features as it is the lowest rank in feature importance
-    - Change grid search parameters to much smaller (e.g. num_leaves 5-10 instead of 15-30) to make the model smaller
+All models are trained on machines 1-40 and tested on machines 41-50 (18,181 readings, 98 anomalies), with inputs standardised.
 
-Part 3: Results comparison:
-- In Part 1
-    - Performance and CM:
+# 3. LightGBM (`2_main_modelling_lgbm.ipynb`)
+Grid-searched twice: with all five features, then a smaller version without `energy_consumption` and with fewer leaves.
 
-        <img src="results/lgbm/lgbm_cm_normalized.png" width="400">
+| Full | Smaller |
+|---|---|
+| <img src="results/lgbm/lgbm_cm_normalized.png" width="400"> | <img src="results/lgbm/lgbm_s_cm_normalized.png" width="400"> |
+| <img src="results/lgbm/lgbm_run_time.png" width="400"> | <img src="results/lgbm/lgbm_s_run_time.png" width="400"> |
 
-    - Meanwhile, the time required to compute one inference is:
+# 4. Neural network and ONNX (`3_main_modelling_nn.ipynb`)
+A small network (5-32-16-1), trained in PyTorch, exported to ONNX and quantised to QInt8. `models/scaler.json` holds the input scaling, which must be applied before using the model: `(value - mean) / scale`, in the listed feature order. The ONNX models output a probability.
 
-        <img src="results/lgbm/lgbm_run_time.png" width="400">
+| PyTorch | ONNX (quantised) |
+|---|---|
+| <img src="results/nn/nn_cm_normalized.png" width="400"> | <img src="results/nn/nn_onnx_cm_normalized.png" width="400"> |
+| <img src="results/nn/nn_run_time.png" width="400"> | <img src="results/nn/nn_onnx_run_time.png" width="400"> |
 
-- In Part 2
-    - Performance and CM normalized:
+# 5. Discussion
 
-        <img src="results/lgbm/lgbm_s_cm_normalized.png" width="400">
+| Model | Precision | Recall | F1 | Mean inference (ms) | File size |
+|:---|:---:|:---:|:---:|---:|---:|
+| Range rule (baseline) | 1.00 | 1.00 | 1.00 | not measured | none |
+| LightGBM | 0.47 | 0.97 | 0.63 | 0.46 | 177 kB |
+| LightGBM smaller | 0.48 | 1.00 | 0.65 | 0.45 | 75 kB |
+| NN PyTorch | 0.61 | 0.99 | 0.75 | 0.024 | 5.5 kB |
+| NN ONNX (quantised) | 0.61 | 0.99 | 0.75 | 0.012 | 4.6 kB |
 
-    - Meanwhile, the time required to compute one inference is:
+Timings are single-sample predictions on one Windows PC and will differ elsewhere.
 
-        <img src="results/lgbm/lgbm_s_run_time.png" width="400">
+- **The simple rule beats every model.** On this data the anomalies are exactly the readings outside the normal temperature or vibration range, which suggests the labels were generated by a rule. These results say little about real failure detection.
+- The neural network is more precise than LightGBM at the 0.5 threshold, much faster and much smaller. Thresholds and class weights were not tuned for either, so this is not a general ranking.
+- The smaller LightGBM model is under half the size with similar scores and speed.
+- Quantisation did not change the scores. It made the file slightly **larger** (3.8 kB to 4.6 kB), as the model is too small to benefit.
 
-- Comparing the results between the PyTorch and ONNX model
-    - LGBM model obtained an F1 score of 0.63, and the mean time for inference is 2.80ms.
-    - Smaller LGBM model obtained an F1 score of 0.65, and the mean time for inference is 3.51ms.
-    - The performance somehow improved slightly, while the inference speed reduced by increased.
-    - This is highly within the margin of error as it is within both the standard deviation
+## Corrections to earlier results
 
+Earlier versions of this README reported different numbers. These problems were fixed and the notebooks rerun:
 
-# 3. modelling with Neural Network (NN) and ONNX
-```bash
-3_main_modelling_nn.ipynb
-```
-- Same as earlier, but with some changes
-    - Change model into a neural network
-    - Performance and CM:
+- The "ONNX" timing actually timed the PyTorch model.
+- The ONNX F1 of 0.90 could not be reproduced: the committed ONNX model scored 0.805, the same as PyTorch.
+- The network applied a sigmoid twice during training. With that fixed and the same class weight, F1 at the 0.5 threshold went from 0.81 to 0.75 (lower precision, higher recall).
+- The smaller LightGBM model was saved over the full one, and one timing chart over another.
+- Timings used a clock too coarse for sub-millisecond work.
 
-        <img src="results/nn/nn_cm_normalized.png" width="400">
-
-    - Meanwhile, the time required to compute one inference is:
-
-        <img src="results/nn/nn_run_time.png" width="400">
-
-- Next, we export the model into a onnx format
-    - Performance and CM normalized:
-
-        <img src="results/nn/nn_onnx_cm_normalized.png" width="400">
-
-    - Meanwhile, the time required to compute one inference is:
-
-        <img src="results/nn/nn_onnx_run_time.png" width="400">
-
-- Comparing the results between the PyTorch and ONNX model
-    - PyTorch model obtained an F1 score of 0.81, and the mean time for inference is 0.451ms.
-    - ONNX model obtained an F1 score of 0.90, and the mean time for inference is 0.420ms.
-    - The performance somehow improved, while the inference speed also reduced slightly.
-
-# 4. Discussion
-
-| Model             | PRE      | REC      | F1       | Inference Time (ms) |
-| :---------------- | :------: | :------: | :------: | -------------------:|
-| LGBM              |  0.47    |  0.97    |  0.63    | 2.80                |
-| LGBM Small        |  0.48    |  1.00    |  0.65    | 3.51                |
-| NN PyTorch        |  0.69    |  0.97    |  0.81    | 0.451               |
-| NN ONNX           |  0.86    |  0.95    |  0.90    | 0.420               |
-
-## Performance and Speed
-- Comparing the LGBM model and the NN model, the NN model is more accurate and significantly faster (10x times faster)
-- Additionally, the performance of the NN model is much better: 0.81-0.90 vs 0.63-0.65
-- Due to this, the NN model is always the better model
-## Model Size
-- Comparing the model size, the LGBM model is 72kB while the smaller LGBM model is 23kB.
-- Interesting enough, the NN model is 5kB before and after quantization, which is significantly smaller than the LGBM model
-## Conclusion
-- All in all, the NN model is better as it is much more accurate and smaller than the LGBM model.
-- Additionally, as the model is very small, it is possible for it to be deployed on edge devices.
-
-# 5. Model Integration on a PC (Edge Deployment Scenario)
+# 6. Deployment on a PC (proposal, not implemented)
 
 ## Strategy
 
 - To deploy this anomaly detection model on PCs in production, the model would be integrated into a lightweight background service that continuously monitors telemetry data (e.g. CPU load, temperature, memory usage, SMART disk health).
-- Model is in ONNX format and quantized (QInt8) to reduce size and inference latency.
+- Model is in ONNX format; the quantized (QInt8) version ran faster here, though its file is slightly larger.
 - Model would run using ONNX Runtime, which supports efficient inference on Windows with low CPU overhead.
 - A small agent (Python or C++) runs in the background as a Windows service.
 - The agent will periodically collects telemetry data, preprocess them, and passed to the model for inference.
 - If an anomaly is detected (e.g. probability > 0.5), the service logs it or triggers a local alert.
 
-## Requirements
-- Python 3.11 is installed.
-- Required libraries: onnxruntime, numpy, scikit-learn (for evaluation), torch, etc
-- The PC has basic telemetry access (e.g. WMI for Windows system data).
-
-## Production
-- The model would be converted to a C++ executable or embedded in a C++ agent using ONNX Runtime C++ API.
-- The agent would be packaged with SupportAssist or fleet management software and run with minimal system impact.
-- Libraries would be bundled, and the model file (~4KB quantized) would reside locally.
-- Logging, alerting, or optional secure transmission to cloud analytics may be added.
-
-## Resources impact:
-- Model size: ~3.5 KB (quantized ONNX)
-- Inference time: <1ms per sample on standard Intel Core i5 PC
-- CPU overhead: Negligible (single-threaded, vectorized inference)
-- Memory usage: Minimal (<5MB for model and input buffers)
-
+## Before real use
+- Collect labelled telemetry from real PCs and retrain.
+- Choose the threshold and class weight on a validation set, not the test set.
+- Compare against simple rules first.
